@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>礼物已融化</title>
+<style>
+  :root{color-scheme:dark}
+  html,body{height:100%;margin:0}
+  body{
+    display:grid;place-items:center;background:#04060c;color:#e8eefc;
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    text-align:center;padding:24px;
+  }
+  .card{max-width:420px}
+  .flake{font-size:46px;filter:drop-shadow(0 0 18px rgba(160,200,255,.55));margin-bottom:18px}
+  h1{font-size:22px;font-weight:600;letter-spacing:.04em;margin:0 0 10px}
+  p{color:#9fb0cc;font-size:14px;line-height:1.8;margin:0}
+  a{color:#bcd6ff;text-decoration:none;border-bottom:1px solid rgba(188,214,255,.35)}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="flake">❄</div>
+    <h1>{{ message or '这份礼物已经过期了' }}</h1>
+    <p>分享出来的圣诞树默认只保留 7 天。<br>想要的话，让 TA 再做一棵给你吧。</p>
+  </div>
+</body>
+</html>

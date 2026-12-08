@@ -1,0 +1,7 @@
+Flask>=3.0
+Pillow>=10.0
+qrcode>=7.4
+pytest>=8.0
+
+# 手势识别是可选项（会带上 opencv 等较大的依赖），想开摄像头再装：
+#   pip install -r requirements-gesture.txt

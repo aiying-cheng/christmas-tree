@@ -1,0 +1,44 @@
+[
+  {
+    "id": "merry-christmas-mr-lawrence",
+    "title": "圣诞快乐，劳伦斯先生",
+    "mood": "圣诞",
+    "file": "merry-christmas-mr-lawrence.mp3"
+  },
+  {
+    "id": "this-is-what-winter-feels-like",
+    "title": "This Is What Winter Feels Like",
+    "mood": "落雪",
+    "file": "this-is-what-winter-feels-like.mp3"
+  },
+  {
+    "id": "angel",
+    "title": "Angel",
+    "mood": "温柔",
+    "file": "angel.mp3"
+  },
+  {
+    "id": "differences",
+    "title": "Differences",
+    "mood": "轻快",
+    "file": "differences.mp3"
+  },
+  {
+    "id": "mr-broken-heart",
+    "title": "Mr. Broken Heart",
+    "mood": "俏皮",
+    "file": "mr-broken-heart.mp3"
+  },
+  {
+    "id": "we-dont-talk-anymore",
+    "title": "We Don't Talk Anymore",
+    "mood": "慵懒",
+    "file": "we-dont-talk-anymore.mp3"
+  },
+  {
+    "id": "take-me-away-from-loneliness",
+    "title": "带我远离寂寞的边缘",
+    "mood": "安静",
+    "file": "take-me-away-from-loneliness.mp3"
+  }
+]
