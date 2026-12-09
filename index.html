@@ -373,7 +373,7 @@
   const raw = document.querySelector('#xmas-config').textContent.trim();
   window.__XMAS__ = JSON.parse(raw);
   try {
-    await import('/static/js/app-view.js?v=f0aed51d');
+    
   } catch (err) {
     // 模块本身加载失败（网络/缓存坏了）：别把人晾在「正在点亮…」上
     window.__xmasBootError = (err && err.message) || '脚本加载失败';
@@ -3524,11 +3524,11 @@ return { createAudio };
 
 /* ---------- gesture.js ---------- */
 const { warmUpGestureModel, createGesture } = (() => {
+const startLocalGesture = () => false, clientGestureSupported = () => false, insecureReason = () => '离线单文件里不能开摄像头', warmUpModel = () => {};
 /* 手势客户端：Python 负责摄像头识别，这里只负责把状态翻译成场景动作。
  * 没有摄像头 / 没开 --gesture 时，一切照常，鼠标和触摸都能用。 */
 
 const VERSION = '' || '';
-const { startLocalGesture, clientGestureSupported, insecureReason, warmUpModel } = await import('./gesture-local.js' + VERSION);
 
 const POLL_MS = 40;
 // 只有在服务端那台机器上打开时，才允许用「服务端摄像头」兜底
@@ -3939,10 +3939,6 @@ return { warmUpGestureModel, createGesture };
 // 带上页面传进来的 ?v=xx，保证每次部署后浏览器拿到的都是新模块
 // （PythonAnywhere 的静态服务不发 Cache-Control，浏览器会按启发式缓存旧文件）
 const VERSION = '' || '';
-const { createScene } = await import('./scene.js' + VERSION);
-const { createSceneGL } = await import('./scene-gl.js' + VERSION);
-const { createAudio } = await import('./audio.js' + VERSION);
-const { createGesture, warmUpGestureModel } = await import('./gesture.js' + VERSION);
 
 // 首屏资源加载完 + 空闲 6 秒后才开始下 18MB 的手势资源；
 // 2G/省流量模式或后台标签页直接跳过（点按钮时仍会按需加载）。

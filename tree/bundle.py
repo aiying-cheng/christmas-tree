@@ -27,7 +27,7 @@ _EXPORT_RE = re.compile(r"^([ \t]*)export[ \t]+(?=(?:async[ \t]+)?(?:function|co
 _CONFIG_RE = re.compile(
     r'(<script type="application/json" id="xmas-config">)(.*?)(</script>)', re.S
 )
-_ENTRY_RE = re.compile(r"await import\('/static/js/app-view\.js'\);")
+_ENTRY_RE = re.compile(r"await import\('/static/js/app-view\.js(?:\?[^']*)?'\);")
 
 DATA_URL_LIMIT = 30 * 1024 * 1024  # 单文件上限，和分享接口保持一致
 
@@ -36,9 +36,16 @@ class BundleError(RuntimeError):
     """打包失败（缺文件、太大等）。"""
 
 
+_AWAIT_IMPORT_RE = re.compile(r"const \{[^}]*\} = await import\([^)]*\);", re.S)
 _EXPORT_NAME_RE = re.compile(
     r"^[ \t]*export[ \t]+(?:async[ \t]+)?(?:function|const|let|var|class)[ \t]+([A-Za-z_$][\w$]*)",
     re.M,
+)
+
+
+_LOCAL_GESTURE_STUB = (
+    "const startLocalGesture = () => false, clientGestureSupported = () => false, "
+    "insecureReason = () => '离线单文件里不能开摄像头', warmUpModel = () => {};"
 )
 
 
@@ -59,6 +66,20 @@ def read_js(static_dir: Path) -> str:
         # 离线包里没有 module 上下文：import.meta.url 会直接 SyntaxError
         src = src.replace("new URL(import.meta.url).search", "''")
         src = src.replace("import.meta.url", "location.href")
+        # 离线包里没有 module 上下文：顶层 await import(...) 会 SyntaxError。
+        # 这里逐行丢掉那行解构，并在文件开头补一份桩函数——离线包本来就不做摄像头手势。
+        kept, needed_stub = [], False
+        for line in src.splitlines():
+            if "= await import(" in line:
+                # gesture-local 的四个名字没有内联来源，得补桩；
+                # 其它模块（scene/audio/gesture…）在前面已经作为顶层 const 内联过，直接删掉这一行即可。
+                if "gesture-local.js" in line:
+                    needed_stub = True
+                continue
+            kept.append(line)
+        src = "\n".join(kept)
+        if needed_stub:
+            src = _LOCAL_GESTURE_STUB + "\n" + src
         src = _EXPORT_RE.sub(r"\1", src)
         src = src.strip()
         if exported:
