@@ -150,13 +150,16 @@ def convert(src: Path, dst: Path) -> None:
         elif stripped.startswith("### "):
             p = doc.add_paragraph(style="Heading 2")
             add_inline(p, stripped[4:])
-        elif stripped.startswith("> "):
-            p = doc.add_paragraph()
-            p.paragraph_format.left_indent = Cm(0.6)
-            add_inline(p, stripped[2:])
-            for run in p.runs:
-                run.italic = True
-                run.font.color.rgb = RGBColor(0x60, 0x60, 0x60)
+        elif stripped.startswith(">"):
+            body = stripped[1:].lstrip()
+            if body:
+                p = doc.add_paragraph()
+                p.paragraph_format.left_indent = Cm(0.6)
+                p.paragraph_format.space_after = Pt(2)
+                add_inline(p, body)
+                for run in p.runs:
+                    run.italic = True
+                    run.font.color.rgb = RGBColor(0x60, 0x60, 0x60)
         elif re.match(r"^[-*] ", stripped):
             p = doc.add_paragraph(style="List Bullet")
             add_inline(p, stripped[2:])
