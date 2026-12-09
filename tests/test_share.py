@@ -142,13 +142,14 @@ def test_upload_publish_and_read(client):
     )
     assert resp.status_code == 201
     gift = resp.get_json()
-    assert gift["url"] == f"/g/{gift['id']}"
+    assert gift["url"].endswith(f"/g/{gift['id']}")
+    assert gift["url"].startswith(("http://", "https://"))
 
     detail = client.get(f"/api/gifts/{gift['id']}")
     assert detail.status_code == 200
     assert detail.get_json()["theme"] == "aurora"
 
-    page = client.get(gift["url"])
+    page = client.get(f"/g/{gift['id']}")
     assert page.status_code == 200
     assert "圣诞" in page.get_data(as_text=True)
 

@@ -56,6 +56,9 @@ def read_js(static_dir: Path) -> str:
         src = path.read_text(encoding="utf-8")
         exported = _EXPORT_NAME_RE.findall(src)
         src = _IMPORT_RE.sub("", src)
+        # 离线包里没有 module 上下文：import.meta.url 会直接 SyntaxError
+        src = src.replace("new URL(import.meta.url).search", "''")
+        src = src.replace("import.meta.url", "location.href")
         src = _EXPORT_RE.sub(r"\1", src)
         src = src.strip()
         if exported:
@@ -116,7 +119,9 @@ def build_html(
         for track in tracks:
             if track.get("id") != chosen:
                 continue
-            path = Path(static_dir) / "audio" / Path(track["file"]).name
+            path = Path(static_dir) / "audio" / "loop" / Path(track["file"]).name
+            if not path.is_file():
+                path = Path(static_dir) / "audio" / Path(track["file"]).name
             if path.is_file():
                 offline_tracks.append(
                     {

@@ -48,7 +48,7 @@ export function createSceneGL(stage, options) {
 
   /* ------------------------------------------------------------ 相机状态 */
   const cam = {
-    yaw: 0.16, pitch: 0.06, targetYaw: 0.16, targetPitch: 0.06,
+    yaw: 0.16, pitch: 0.06, targetYaw: 0.16, targetPitch: 0.06, baseYaw: 0.16, basePitch: 0.06,
     zoom: 1, targetZoom: 1, dist: 2.4, aspect: 1,
   };
   let camScale = 1; // px per world unit at z=0，用于 2D 覆盖层的命中测试
@@ -441,11 +441,29 @@ export function createSceneGL(stage, options) {
     const push = (x, y, z, col, size, kind, delay) => {
       // 同一颗粒子的另外三种形态目标（云 / 环 / 心），用同一随机流保证可复现
       const q1 = rnd(), q2 = rnd(), q3 = rnd(), q4 = rnd(), q5 = rnd(), q6 = rnd();
-      const ca = q1 * TAU, cp = Math.acos(2 * q2 - 1), cr = 0.22 + 0.36 * Math.pow(q3, 0.5);
+      // 银河星云：四条旋臂 + 少量核心球核，扁平、铺开
+      const bulge = q6 < 0.12;
+      let gx, gy, gz;
+      if (bulge) {
+        const ba = q1 * TAU, bp = Math.acos(2 * q2 - 1), br = Math.pow(q3, 2.1) * 0.30;
+        gx = Math.sin(bp) * Math.cos(ba) * br;
+        gy = Math.cos(bp) * br * 0.62;
+        gz = Math.sin(bp) * Math.sin(ba) * br;
+      } else {
+        const arm = Math.floor(q1 * 4) * (TAU / 4);
+        const rr = 0.20 + 0.86 * Math.pow(q2, 0.62);          // 半径铺到 ~1.06
+        const swirl = rr * 2.35;                               // 对数旋臂的弯度
+        const jitter = (q3 - 0.5) * (0.26 + rr * 0.42);         // 旋臂的厚度
+        const ang = arm + swirl + jitter;
+        gx = Math.cos(ang) * rr * (1.0 + 0.10 * (q4 - 0.5));
+        gz = Math.sin(ang) * rr;
+        gy = (q5 - 0.5) * (0.075 + rr * 0.17);                 // 薄盘，越外越厚一点
+      }
+      const gTilt = 0.58;
       cloudP.push(
-        Math.sin(cp) * Math.cos(ca) * cr * 1.22,
-        0.53 + Math.cos(cp) * cr * 0.76,
-        Math.sin(cp) * Math.sin(ca) * cr,
+        gx,
+        0.50 + gy * Math.cos(gTilt) - gz * Math.sin(gTilt) * 0.52,
+        gz * Math.cos(gTilt) + gy * Math.sin(gTilt),
       );
       const ra = q4 * TAU, rt = q5 * TAU;
       const RR = 0.40 + 0.05 * q6, tube = 0.045 + 0.05 * q3;
@@ -1728,16 +1746,29 @@ export function createSceneGL(stage, options) {
       }
     }
     for (let i = gifts.length - 1; i >= 0; i--) {
-      const h = gifts[i] && gifts[i].hit;
-      if (h && x >= h[0] && x <= h[0] + h[2] && y >= h[1] && y <= h[1] + h[3]) {
-        closeGift(i);
-        return 'card';
+      const g = gifts[i];
+      const h = g && g.hit;
+      if (!h) continue;
+      const inBox = x >= h[0] && x <= h[0] + h[2] && y >= h[1] && y <= h[1] + h[3];
+      if (!inBox) continue;
+      // 已经拆开过：点照片就打开大图（外面用 DOM 浮层，停住不消失）
+      if (g.phase > 0.5 && g.photo) {
+        opts.onPhotoTap && opts.onPhotoTap(i, g.photo);
+        return 'photo';
       }
+      closeGift(i);
+      return 'card';
     }
     for (const orb of orbs) {
       if (!orb.hit) continue;
       const dx = x - orb.hit[0], dy = y - orb.hit[1];
       if (dx * dx + dy * dy <= orb.hit[2] * orb.hit[2]) {
+        // 已经拆开过：直接看大图（照片球点一下就停住）
+        const g = gifts[orb.i];
+        if (g && g.phase > 0.5 && g.photo) {
+          opts.onPhotoTap && opts.onPhotoTap(orb.i, g.photo);
+          return 'photo';
+        }
         if (openGift(orb.i)) { opts.onSceneTap && opts.onSceneTap(orb.i); return 'orb'; }
       }
     }
@@ -1791,7 +1822,14 @@ export function createSceneGL(stage, options) {
     get openedCount() { return openedCount(); },
     photoCount: () => photoCount,
     tapAt,
+    // 注意：orbit 是"增量"（每帧都在原来的基础上加），只能用于拖拽这种逐帧事件。
+    // 手势每帧都会调用，必须用 setOrbit 的"绝对"语义，否则会一帧一帧累加成飞转。
     orbit(dyaw, dpitch) { cam.targetYaw += dyaw; cam.targetPitch = clamp(cam.targetPitch + dpitch, -0.45, 0.55); },
+    setOrbit(dyaw, dpitch) {
+      cam.targetYaw = cam.baseYaw + dyaw;
+      cam.targetPitch = clamp(cam.basePitch + dpitch, -0.45, 0.55);
+    },
+    getOrbit() { return [cam.targetYaw, cam.targetPitch]; },
     zoomBy(f) { cam.targetZoom = clamp(cam.targetZoom * f, 0.5, 2.4); },
     setZoom(z) { cam.targetZoom = clamp(z, 0.5, 2.4); },
     getZoom() { return cam.targetZoom; },

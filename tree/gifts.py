@@ -117,6 +117,11 @@ class GiftStore:
         track = payload.get("track")
         if track is not None and not isinstance(track, str):
             raise GiftError("bad-track", "背景音乐不合法")
+        if isinstance(track, str) and track:
+            # 前端可能传文件名（angel.mp3），统一存成 id（angel）
+            track = track.strip()
+            if track.endswith(".mp3"):
+                track = track[:-4]
 
         raw_photos = payload.get("photos") or []
         if not isinstance(raw_photos, list):

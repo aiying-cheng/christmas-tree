@@ -72,10 +72,14 @@
   .icon-btn:hover{border-color:rgba(240,217,168,.55);color:#fff3d7;transform:translateY(-1px)}
   .icon-btn.active{border-color:rgba(240,217,168,.7);color:#1a1608;background:var(--gold)}
   #music{font-size:15px;line-height:1}
+#music.buffering{ color:#f0d9a8; animation:musicbuf 1.1s ease-in-out infinite; }
+@keyframes musicbuf{ 0%,100%{ opacity:1 } 50%{ opacity:.35 } }
   #music.off{opacity:.55}
   #music.muted{color:#8c9ab5}
-  #music::after{content:"♪"}
-  #music.muted::after{content:"♪̶"}
+#music .ico{width:14px;height:14px;fill:currentColor;display:block}
+#music .ico-pause{display:none}
+#music.playing .ico-play{display:none}
+#music.playing .ico-pause{display:block}
 
   /* ---------- 主题胶囊 ---------- */
   .themes{position:fixed;right:clamp(16px,3vw,40px);top:calc(clamp(16px,3.4vh,36px) + 52px);display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:min(64vw,520px);z-index:5}
@@ -193,7 +197,9 @@
 .shapes button.on i { color: #ffd98c; }
 @media (max-width: 660px) {
   .shape-wrap { bottom: 58px; }
-  .shapes button { padding: 7px 10px; font-size: 11px; }
+  .shapes button { padding: 7px 9px; font-size: 11px; white-space: nowrap; }
+  .shapes { gap: 3px; padding: 4px; }
+  .shapes button.on { padding: 7px 10px; }
   .shapes button i { display: none; }
   .shape-caption b { font-size: 12px; }
 }
@@ -202,9 +208,11 @@
 .foot{ left: clamp(18px,3vw,44px); right: auto; align-items: flex-start; bottom: 26px; }
 .shape-wrap{ bottom: 24px; }
 @media (max-width: 760px){
-  .foot{ bottom: 78px; left: 14px; }
-  .shape-wrap{ bottom: 16px; }
-  .hint{ font-size: 11px; padding: 6px 12px; }
+  /* 手机上底部要叠三层（提示 / 形态标题 / dock），把提示抬到它们上面 */
+  .foot{ bottom: 118px; left: 12px; right: 12px; }
+  .shape-wrap{ bottom: 14px; }
+  .hint{ font-size: 10px; padding: 6px 11px; letter-spacing: .08em; }
+  .progress-wrap{ font-size: 10px; }
 }
 
 .shape-caption{ transform: translateY(-2px); }
@@ -216,14 +224,72 @@
   border-radius: 14px; overflow: hidden; background: #04100b; border: 1px solid rgba(255,214,150,.22);
   box-shadow: 0 18px 44px rgba(0,0,0,.55); transition: opacity .3s, transform .3s; }
 .cam-inset.hidden{ opacity: 0; transform: translateY(10px) scale(.96); pointer-events: none; }
-.cam-inset img{ display: block; width: 100%; height: auto; transform: scaleX(-1); }
+.cam-stage{ position: relative; width: 100%; aspect-ratio: 4 / 3; background: #04100b; }
+.cam-stage video, .cam-stage img, .cam-stage canvas{ position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.cam-inset img, .cam-inset canvas{ display: block; }
+.cam-inset:not(.local) .cam-stage video, .cam-inset:not(.local) .cam-stage canvas{ display: none; }
+.cam-inset.local .cam-stage img{ display: none; }
+/* 自拍视角：本地画面镜像一次，看着才自然（识别用的是未镜像的原始帧，方向不受影响） */
+.cam-inset.local .cam-stage{ transform: scaleX(-1); }
 .cam-inset button{ position: absolute; right: 6px; top: 6px; padding: 3px 8px; border-radius: 999px;
   border: 1px solid rgba(255,255,255,.22); background: rgba(0,0,0,.45); color: #f0e6d2; font-size: 10px; cursor: pointer; }
+.cam-inset.flash{ border-color: rgba(255,214,150,.95); animation: camflash .55s ease; }
+.cam-badge{ position: absolute; left: 6px; bottom: 6px; padding: 2px 7px; border-radius: 999px;
+  background: rgba(0,0,0,.55); color: #e9f0ea; font-size: 10px; letter-spacing: .04em;
+  font-family: ui-monospace, Menlo, Consolas, monospace; pointer-events: none; }
+.cam-badge.bad{ color: #ffb4a2; }
+@keyframes camflash{ 0%{ box-shadow: 0 0 0 0 rgba(255,214,150,0) } 30%{ box-shadow: 0 0 0 6px rgba(255,214,150,.45) } 100%{ box-shadow: 0 0 0 0 rgba(255,214,150,0) } }
 @media (max-width: 760px){ .cam-inset{ width: 96px; bottom: 132px; right: 12px; } }
+/* 照片大图：点已拆开的照片后停在这里看 */
+.photo-view{ position: fixed; inset: 0; z-index: 12; display: grid; place-items: center;
+  background: rgba(2,8,6,.78); backdrop-filter: blur(10px); opacity: 0; pointer-events: none;
+  transition: opacity .28s ease; }
+.photo-view.on{ opacity: 1; pointer-events: auto; }
+.photo-view .pv-card{ position: relative; background: #fbf6ec; padding: 14px 14px 6px; border-radius: 3px;
+  box-shadow: 0 40px 90px rgba(0,0,0,.6), 0 0 0 1px rgba(120,96,60,.12);
+  transform: scale(.94) rotate(-.6deg); transition: transform .32s cubic-bezier(.2,.8,.2,1); max-width: min(78vw, 620px); }
+.photo-view.on .pv-card{ transform: scale(1) rotate(-.4deg); }
+.photo-view img{ display: block; width: 100%; max-height: 62vh; object-fit: contain; background: #e9e2d4; }
+.photo-view .pv-cap{ padding: 12px 6px 10px; text-align: center; color: #4a4034;
+  font-family: "Kaiti SC", "STKaiti", "KaiTi", "Noto Serif SC", serif; font-size: 15px; letter-spacing: .08em; }
+.photo-view .pv-close{ position: absolute; right: -14px; top: -14px; width: 32px; height: 32px; border-radius: 50%;
+  border: 1px solid rgba(255,236,200,.35); background: rgba(10,20,16,.82); color: #ffeccb; font-size: 15px;
+  line-height: 1; cursor: pointer; }
+.photo-view .pv-hint{ position: absolute; left: 0; right: 0; bottom: -30px; text-align: center;
+  font-size: 11px; letter-spacing: .3em; color: rgba(255,238,206,.5); }
+.photo-view .pv-nav{ position: absolute; top: 50%; transform: translateY(-50%); width: 34px; height: 34px;
+  border-radius: 50%; border: 1px solid rgba(120,100,70,.28); background: rgba(255,252,244,.92); color: #6b5a40;
+  font-size: 15px; display: grid; place-items: center; cursor: pointer; }
+.photo-view .pv-nav[hidden]{ display: none; }
+.photo-view #pv-prev{ left: -46px; }
+.photo-view #pv-next{ right: -46px; }
+.photo-view .pv-count{ position: absolute; left: 0; right: 0; bottom: -54px; text-align: center;
+  font-size: 11px; letter-spacing: .18em; color: rgba(236,226,210,.62); }
+.photo-chips{ position: fixed; left: 22px; bottom: 96px; z-index: 6; display: flex; gap: 10px; flex-wrap: wrap; max-width: 300px; }
+.photo-chips .chip{ width: 54px; height: 54px; border-radius: 8px; overflow: hidden; cursor: pointer;
+  border: 1px solid rgba(255,214,150,.5); box-shadow: 0 10px 26px rgba(0,0,0,.5); background: #0b1712;
+  transition: transform .22s, box-shadow .22s; }
+.photo-chips .chip:hover{ transform: translateY(-4px) scale(1.06); box-shadow: 0 16px 34px rgba(0,0,0,.6), 0 0 20px rgba(255,206,148,.35); }
+.photo-chips .chip img{ display: block; width: 100%; height: 100%; object-fit: cover; }
+@media (max-width: 760px){ .photo-chips{ left: 12px; bottom: 150px; max-width: 210px; }
+  .photo-chips .chip{ width: 44px; height: 44px; } }
 </style>
 </head>
 <body>
 <div id="stage" class="stage"><canvas id="scene" class="layer"></canvas></div>
+
+<div class="photo-chips" id="photo-chips"></div>
+<div id="photo-view" class="photo-view" aria-hidden="true">
+  <div class="pv-card">
+    <button id="pv-close" class="pv-close" aria-label="关闭">✕</button>
+    <button id="pv-prev" class="pv-nav" aria-label="上一张" hidden>‹</button>
+    <button id="pv-next" class="pv-nav" aria-label="下一张" hidden>›</button>
+    <img id="pv-img" alt="" />
+    <div id="pv-cap" class="pv-cap"></div>
+    <div id="pv-count" class="pv-count"></div>
+    <div class="pv-hint">点任意处关闭</div>
+  </div>
+</div>
 
 <header class="head">
   <h1 id="title" class="title">Merry Christmas</h1>
@@ -233,7 +299,10 @@
 </header>
 
 <div class="controls">
-  <button id="music" class="icon-btn hidden" aria-label="播放音乐"></button>
+  <button id="music" class="icon-btn hidden" aria-label="播放音乐" title="播放音乐">
+  <svg class="ico ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
+  <svg class="ico ico-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5.5" width="3.6" height="13" rx="1.2"/><rect x="13.4" y="5.5" width="3.6" height="13" rx="1.2"/></svg>
+</button>
   <button id="gesture" class="icon-btn hidden" aria-label="手势控制">手势控制</button>
 </div>
 
@@ -257,8 +326,13 @@
 <div id="gesture-hud" class="gesture-hud hidden"></div>
 
 <div id="cam-inset" class="cam-inset hidden" aria-hidden="true">
-  <img id="cam-img" alt="">
+  <div class="cam-stage">
+    <video id="cam-video" playsinline muted autoplay></video>
+    <img id="cam-img" alt="">
+    <canvas id="cam-canvas"></canvas>
+  </div>
   <button id="cam-hide" type="button">隐藏</button>
+  <div id="cam-badge" class="cam-badge">准备中…</div>
 </div>
 
 <div id="finale" class="finale hidden">
@@ -289,8 +363,48 @@
 <script type="module">
   const raw = document.querySelector('#xmas-config').textContent.trim();
   window.__XMAS__ = JSON.parse(raw);
-  await import('/static/js/app-view.js');
+  try {
+    await import('/static/js/app-view.js?v={{ asset_v }}');
+  } catch (err) {
+    // 模块本身加载失败（网络/缓存坏了）：别把人晾在「正在点亮…」上
+    window.__xmasBootError = (err && err.message) || '脚本加载失败';
+    if (window.xmasBootFail) window.xmasBootFail(window.__xmasBootError);
+  }
+</script>
+
+<script>
+  // 正常启动后清掉提示条和定时器
+  window.xmasBootOK = function () {
+    clearTimeout(window.__xmasBootTimer);
+    var tip = document.getElementById('boot-tip');
+    if (tip) { tip.style.opacity = '0'; setTimeout(function () { tip.remove(); }, 400); }
+  };
+
+  // 兜底：真卡死才提示，且提示很轻、6 秒后自己消失
+  window.xmasBootFail = function (msg) {
+    var veil = document.getElementById('veil');
+    if (veil) veil.classList.add('hide');
+    var tip = document.getElementById('boot-tip');
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.id = 'boot-tip';
+      tip.style.cssText = 'position:fixed;left:50%;bottom:78px;transform:translateX(-50%);' +
+        'max-width:min(88vw,460px);padding:8px 12px;border-radius:10px;font-size:12px;line-height:1.6;' +
+        'background:rgba(10,12,10,.7);border:1px solid rgba(255,214,150,.18);color:rgba(240,230,210,.85);z-index:40;' +
+        'text-align:center;backdrop-filter:blur(4px)';
+      document.body.appendChild(tip);
+    }
+    tip.innerHTML = String(msg).replace(/[<>&]/g, '') +
+      '<br><span style="opacity:.6">网络慢的话再等一会儿，或按 F5</span>';
+    tip.style.transition = 'opacity .5s';
+    clearTimeout(tip._t);
+    tip._t = setTimeout(function () { tip.style.opacity = '0'; setTimeout(function () { tip.remove(); }, 600); }, 6000);
+  };
+  // 40 秒还没起来才算异常（手机走 20KB/s 下 18MB 需要很久，不能一进来就报错）
+  window.__xmasBootTimer = setTimeout(function () {
+    var veil = document.getElementById('veil');
+    if (veil && !veil.classList.contains('hide')) window.xmasBootFail('加载有点慢（网络太慢，或浏览器缓存坏了）');
+  }, 40000);
 </script>
 </body>
 </html>
-

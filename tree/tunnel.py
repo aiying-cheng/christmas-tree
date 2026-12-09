@@ -49,15 +49,27 @@ def download(dest: Path | None = None) -> Path:
     name = "cloudflared-windows-amd64.exe" if platform.system() == "Windows" else (
         "cloudflared-linux-amd64" if platform.system() == "Linux" else "cloudflared-darwin-amd64"
     )
-    url = GITHUB_LATEST + name
-    print(f"[tunnel] 正在下载 {url}")
-    try:
-        with urllib.request.urlopen(url, timeout=120) as resp, dest.open("wb") as fh:
-            shutil.copyfileobj(resp, fh)
-    except Exception as exc:  # noqa: BLE001
-        raise TunnelError(
-            "下载 cloudflared 失败，请手动安装后重试（winget install Cloudflare.cloudflared）"
-        ) from exc
+    # GitHub 直连在国内经常卡在 0 字节，依次试官方和几个镜像
+    candidates = [
+        GITHUB_LATEST + name,
+        "https://ghproxy.net/https://github.com/cloudflare/cloudflared/releases/latest/download/" + name,
+        "https://gh-proxy.com/https://github.com/cloudflare/cloudflared/releases/latest/download/" + name,
+    ]
+    last: Exception | None = None
+    for url in candidates:
+        print(f"[tunnel] 正在下载 {url}")
+        try:
+            with urllib.request.urlopen(url, timeout=180) as resp, dest.open("wb") as fh:
+                shutil.copyfileobj(resp, fh)
+            if dest.stat().st_size > 5_000_000:
+                return dest
+            print("[tunnel] 这个源下回来的文件不对，换下一个")
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            print(f"[tunnel] 这个源不行：{exc}")
+    raise TunnelError(
+        "下载 cloudflared 失败，请手动安装后重试（winget install Cloudflare.cloudflared）"
+    ) from last
     if os.name != "nt":
         dest.chmod(0o755)
     return dest

@@ -1,5 +1,5 @@
 @echo off
-chcp 65001 >nul
+set PYTHONIOENCODING=utf-8
 cd /d "%~dp0"
 if not exist .venv (
   py -3 -m venv .venv || python -m venv .venv

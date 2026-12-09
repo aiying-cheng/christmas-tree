@@ -1,7 +1,13 @@
-﻿.venv/
+.venv/
 __pycache__/
 *.pyc
-data/media/
-data/*.db
 .pytest_cache/
+
+# 用户数据（照片、礼物、证书、隧道地址）不进仓库
+data/
+dist/
 .preview/
+
+# 临时产物
+*.zip
+*.log

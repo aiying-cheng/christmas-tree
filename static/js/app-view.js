@@ -1,9 +1,34 @@
 /* 收礼人页面：加载礼物 → 渲染圣诞树 → 拆礼物 → 彩蛋。 */
 
-import { createScene } from './scene.js';
-import { createSceneGL } from './scene-gl.js';
-import { createAudio } from './audio.js';
-import { createGesture } from './gesture.js';
+// 带上页面传进来的 ?v=xx，保证每次部署后浏览器拿到的都是新模块
+// （PythonAnywhere 的静态服务不发 Cache-Control，浏览器会按启发式缓存旧文件）
+const VERSION = new URL(import.meta.url).search || '';
+const { createScene } = await import('./scene.js' + VERSION);
+const { createSceneGL } = await import('./scene-gl.js' + VERSION);
+const { createAudio } = await import('./audio.js' + VERSION);
+const { createGesture, warmUpGestureModel } = await import('./gesture.js' + VERSION);
+
+// 首屏资源加载完 + 空闲 6 秒后才开始下 18MB 的手势资源；
+// 2G/省流量模式或后台标签页直接跳过（点按钮时仍会按需加载）。
+function scheduleWarmUp() {
+  const conn = navigator.connection || {};
+  if (conn.saveData || /(^|-)(2g|slow-2g)$/.test(conn.effectiveType || '')) return;
+  const start = () => {
+    // 音乐在播就先别抢带宽：PythonAnywhere 免费实例整站才 ~20KB/s
+    if (window.__xmasAudioPlaying && window.__xmasAudioPlaying()) { setTimeout(start, 20000); return; }
+    if (document.visibilityState !== 'visible') {
+      document.addEventListener('visibilitychange', function once() {
+        if (document.visibilityState !== 'visible') return;
+        document.removeEventListener('visibilitychange', once);
+        setTimeout(warmUpGestureModel, 2000);
+      });
+      return;
+    }
+    setTimeout(warmUpGestureModel, 2000);
+  };
+  if (document.readyState === 'complete') setTimeout(start, 6000);
+  else window.addEventListener('load', () => setTimeout(start, 6000), { once: true });
+}
 
 const cfg = window.__XMAS__ || {};
 const $ = (sel) => document.querySelector(sel);
@@ -76,11 +101,116 @@ async function main() {
   }
 
   const photos = (gift && gift.photos) || [];
+
+/* 照片大图：点已拆开的照片（或左下角缩略图）打开后就停在这里，再点一次 / Esc 才关 */
+  const photoView = $('#photo-view');
+  const pvImg = $('#pv-img');
+  const pvCap = $('#pv-cap');
+  const pvCount = $('#pv-count');
+  const pvPrev = $('#pv-prev');
+  const pvNext = $('#pv-next');
+  const chipsBox = $('#photo-chips');
+  let pvIndex = 0;
+
+  function showPhoto(idx) {
+    if (!photoView) return false;
+    const item = photos[idx];
+    if (!item) return false;
+    const src = item.url || item.dataUrl || item.src;
+    if (!src) return false;
+    pvIndex = idx;
+    pvImg.src = src;
+    pvCap.textContent = item.caption || '';
+    pvCap.style.display = item.caption ? '' : 'none';
+    const multi = photos.length > 1;
+    if (pvPrev) pvPrev.hidden = !multi;
+    if (pvNext) pvNext.hidden = !multi;
+    if (pvCount) pvCount.textContent = multi ? `${idx + 1} / ${photos.length}` : '';
+    photoView.classList.add('on');
+    photoView.setAttribute('aria-hidden', 'false');
+    return true;
+  }
+
+  function openPhotoViewer(i, photo) {
+    let idx = typeof i === 'number' ? i : photos.indexOf(i);
+    if (photo && photos.indexOf(photo) >= 0) idx = photos.indexOf(photo);
+    if (typeof idx !== 'number' || idx < 0) idx = 0;
+    return showPhoto(idx);
+  }
+
+  function closePhotoViewer() {
+    if (!photoView || !photoView.classList.contains('on')) return;
+    photoView.classList.remove('on');
+    photoView.setAttribute('aria-hidden', 'true');
+    setTimeout(() => { if (!photoView.classList.contains('on')) pvImg.removeAttribute('src'); }, 320);
+  }
+
+  function stepPhoto(delta) {
+    if (!photos.length || !photoView.classList.contains('on')) return;
+    showPhoto((pvIndex + delta + photos.length) % photos.length);
+  }
+
+  /* 拆开一个礼物，就在左下角留一张缩略图，之后随时点开看 */
+  function addPhotoChip(gi, photo) {
+    if (!chipsBox || !photo) return;
+    const key = `chip-${gi}`;
+    if (chipsBox.querySelector(`[data-chip="${key}"]`)) return;
+    const src = photo.url || photo.dataUrl || photo.src;
+    if (!src) return;
+    const el = document.createElement('div');
+    el.className = 'chip';
+    el.dataset.chip = key;
+    const img = document.createElement('img');
+    img.src = src;
+    img.alt = '';
+    el.appendChild(img);
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openPhotoViewer(photos.indexOf(photo));
+    });
+    chipsBox.appendChild(el);
+  }
+
+  if (photoView) {
+    photoView.addEventListener('click', closePhotoViewer);
+    pvPrev && pvPrev.addEventListener('click', (e) => { e.stopPropagation(); stepPhoto(-1); });
+    pvNext && pvNext.addEventListener('click', (e) => { e.stopPropagation(); stepPhoto(1); });
+    document.addEventListener('keydown', (e) => {
+      if (!photoView.classList.contains('on')) return;
+      if (e.key === 'Escape') closePhotoViewer();
+      else if (e.key === 'ArrowLeft') stepPhoto(-1);
+      else if (e.key === 'ArrowRight') stepPhoto(1);
+    });
+  }
+
   const themeId = (gift && gift.theme) || cfg.defaultTheme || 'frost';
   let palette = pickTheme(cfg.themes, themeId);
 
+  // 与制作台的试听联动：谁在放，另一头就停，避免两首一起响
+  const inFrame = window.parent && window.parent !== window;
+  const tellParent = (playing) => {
+    if (!inFrame) return;
+    try { window.parent.postMessage({ type: 'xmas:audio-playing', playing }, '*'); } catch { /* 忽略 */ }
+  };
+  window.addEventListener('message', (ev) => {
+    const data = ev.data || {};
+    if (data.type === 'xmas:audio-pause') audio.pause();
+  });
+
   const audio = createAudio({
+    onBuffering(on, ratio) {
+      musicBtn.classList.toggle('buffering', !!on);
+      if (on) {
+        const pct = Math.round((ratio || 0) * 100);
+        musicBtn.title = pct > 0 ? `音乐加载中 ${pct}%` : '正在准备音乐…';
+      } else {
+        musicBtn.title = audio.state.track ? '关掉音乐 / 打开音乐' : '';
+      }
+    },
     onState(s) {
+      window.__xmasAudio = audio;
+      tellParent(s.playing);
+      musicBtn.classList.toggle('playing', !!s.playing);
       musicBtn.classList.toggle('off', !s.track);
       musicBtn.classList.toggle('muted', !!s.track && !s.wanted);
       musicBtn.setAttribute('aria-label', s.playing ? '关闭音乐' : '播放音乐');
@@ -94,15 +224,17 @@ async function main() {
     scene = createSceneGL($("#stage"), {
       layout,
       palette,
-      onGiftOpen() {
-        audio.chime();
+      onGiftOpen(i, photo) {
+        audio.giftChime(i);
         audio.duck(true);
         setTimeout(() => audio.duck(false), 1600);
         updateProgress();
+        addPhotoChip(i, photo);
       },
       onAllOpen() {
         showFinale();
       },
+      onPhotoTap: openPhotoViewer,
       onStats(s) { window.__xmasStats = s; },
     });
   } catch (err) {
@@ -113,20 +245,27 @@ async function main() {
     scene = createScene(canvas, {
       layout,
       palette,
-      onGiftOpen() {
-        audio.chime();
+      onGiftOpen(i, photo) {
+        audio.giftChime(i);
         audio.duck(true);
         setTimeout(() => audio.duck(false), 1600);
         updateProgress();
+        addPhotoChip(i, photo);
       },
       onAllOpen() {
         showFinale();
       },
+      onPhotoTap: openPhotoViewer,
     });
   }
 
+  // 仅 ?gtest=1：把 scene 暴露给调试脚本（验证"手停画面停"），正常访问不会挂上
+  if (/(?:^|[?&])gtest=1/.test(location.search)) window.__xmasScene = scene;
+
   scene.setPhotos(photos);
   scene.start();
+  // 页面彻底空下来再预热手势模型：别和首屏抢带宽（18MB），也别在后台标签页里下
+  scheduleWarmUp();
 
   const params = new URLSearchParams(location.search);
   const still = params.has('still');   // 截图 / 无动画模式
@@ -176,6 +315,7 @@ async function main() {
     requestAnimationFrame(() => veil.classList.add('hide'));
     setTimeout(() => veil.remove(), 1400);
   }
+  window.xmasBootOK && window.xmasBootOK();
 
   // ---------- 抬头文字 ----------
   const recipient = (gift && gift.recipient) || '';
@@ -183,14 +323,24 @@ async function main() {
   if (!still) setTimeout(() => title.classList.add('show'), 1200);
 
   // ---------- 音乐 ----------
-  const track = (gift && gift.track && tracks.find((t) => t.id === gift.track)) || null;
+  // 兼容两种写法：存 id（没有扩展名）或存文件名（带 .mp3）
+  const track = gift && gift.track
+    ? tracks.find((t) => t.id === gift.track || t.file === gift.track || `${t.id}.mp3` === gift.track) || null
+    : null;
   if (track) {
     audio.setTrack(track);
     musicBtn.classList.remove('hidden');
   } else {
     musicBtn.classList.add('hidden');
   }
-  musicBtn.addEventListener('click', () => audio.toggle());
+  window.__xmasAudioPlaying = () => {
+    const st = audio.state;
+    return !!(st.wanted && st.playing);
+  };
+  musicBtn.addEventListener('click', () => {
+    audio.toggle();
+    if (!audio.state.wanted) setTimeout(() => { if (!window.__xmasAudioPlaying()) warmUpGestureModel(); }, 1500);
+  });
   // 第一次碰到画面（拖拽/点树都算）就把音乐淡入，跟参考项目一个手感
   $('#stage').addEventListener('pointerdown', () => {
     if (track && !audio.state.wanted) audio.play();
@@ -258,14 +408,21 @@ async function main() {
     hud: gestureHud,
     camInset: $('#cam-inset'),
     camImg: $('#cam-img'),
+    camVideo: $('#cam-video'),
+    camCanvas: $('#cam-canvas'),
     camHide: $('#cam-hide'),
+    // 浏览器端识别优先：用自己的摄像头，跟手度最好，好友在手机上也能用
+    preferLocal: true,
   });
-  // 手势靠服务器那台电脑的摄像头：只在本机打开时给按钮，别人在手机上看到会困惑
-  const isLocal = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-  if (isLocal && (gift || draft)) {
+  if ((gift || draft) && gesture) {
     gestureBtn.classList.remove('hidden');
+    let gestureBusy = false;
     gestureBtn.addEventListener('click', async () => {
+      if (gestureBusy) return;
+      gestureBusy = true;
+      // 进度提示由 gesture.js 通过顶部 HUD 显示，这里不要重复弹（本文件没有 toast 函数）
       const ok = await gesture.toggle();
+      gestureBusy = false;
       gestureBtn.classList.toggle('active', ok);
       gestureBtn.textContent = ok ? '手势已开启' : '手势控制';
     });

@@ -137,12 +137,21 @@ function renderTracks() {
 
 function auditionTrack(track) {
   stopAudition();
+  // 预览 iframe 里如果正在放，先让它停
+  const frame = $('#preview');
+  try { frame.contentWindow && frame.contentWindow.postMessage({ type: 'xmas:audio-pause' }, '*'); } catch { /* 忽略 */ }
   try {
     audition = new Audio(track.url);
     audition.volume = 0.5;
     audition.play().catch(() => setHint('浏览器拦住了试听，点一下页面再试'));
   } catch { /* 忽略 */ }
 }
+// 预览页自己开始播放音乐时，把制作台的试听停掉
+window.addEventListener('message', (ev) => {
+  const data = ev.data || {};
+  if (data.type === 'xmas:audio-playing' && data.playing) stopAudition();
+});
+
 function stopAudition() {
   if (audition) { audition.pause(); audition = null; }
 }
@@ -251,18 +260,8 @@ async function boot() {
   state.themes = themes;
   state.tracks = tracks;
 
-  // 恢复草稿
-  try {
-    const draft = JSON.parse(localStorage.getItem('xmas:draft') || 'null');
-    if (draft) {
-      state.photos = (draft.photos || []).map((p) => ({ dataUrl: p.src, caption: p.caption || '' }));
-      state.theme = draft.theme || state.theme;
-      state.track = draft.track || '';
-      $('#greeting').value = draft.greeting || '';
-      $('#recipient').value = draft.recipient || '';
-      $('#title').value = draft.title || '';
-    }
-  } catch { /* 草稿坏了就重来 */ }
+  // 刷新即重来：每次打开制作台都清掉上一次的草稿（用户要求「点刷新就重新开始」）
+  try { localStorage.removeItem('xmas:draft'); } catch { /* 隐私模式下可能不可用 */ }
 
   renderPhotos();
   renderThemes();

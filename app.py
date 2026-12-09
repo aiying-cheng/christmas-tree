@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -34,8 +35,19 @@ def ensure_layout() -> Path:
     return LAYOUT
 
 
-def load_tracks() -> list[dict]:
+def _is_local_request() -> bool:
+    """局域网/本机访问时带宽充足，直接放完整曲目。"""
+    try:
+        host = (request.host or "").split(":")[0]
+    except Exception:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"} or host.startswith("192.168.") or host.startswith("10.")
+
+
+def load_tracks(prefer_full: bool | None = None) -> list[dict]:
     """背景音乐清单：只列真实存在的文件，缺了就当没有。"""
+    if prefer_full is None:
+        prefer_full = _is_local_request()
     if not TRACKS.exists():
         return []
     import json
@@ -46,10 +58,54 @@ def load_tracks() -> list[dict]:
         path = DEFAULT_TRACKS / item["file"]
         if path.exists():
             item = dict(item)
-            item["size"] = path.stat().st_size
-            item["url"] = f"/static/audio/{item['file']}"
+            loop = DEFAULT_TRACKS / "loop" / item["file"]
+            # 线上优先用 48 秒循环短版：完整曲目最大 10MB，PythonAnywhere 免费实例
+            # 带宽只有 ~14KB/s，流式播放必然断续；短版 190KB 十几秒就能整段下完。
+            use_loop = loop.exists() and not prefer_full
+            src = loop if use_loop else path
+            item["size"] = src.stat().st_size
+            item["full_size"] = path.stat().st_size
+            item["loop"] = use_loop
+            item["url"] = f"/static/audio/loop/{item['file']}" if use_loop else f"/audio/{item['file']}"
+            item["file_url"] = f"/audio/{item['file']}"
             out.append(item)
     return out
+
+
+_PUBLIC_BASE = ""
+
+
+def set_public_base(url: str) -> None:
+    """--tunnel 拿到公网地址后写进这里，分享链接就用它。"""
+    global _PUBLIC_BASE
+    _PUBLIC_BASE = (url or "").rstrip("/")
+
+
+def lan_ip() -> str:
+    """本机在局域网里的地址（手机要访问的就是它）。"""
+    import socket
+
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect(("8.8.8.8", 80))
+        ip = sock.getsockname()[0]
+        sock.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+def public_base() -> str:
+    """生成分享链接用的前缀：从 127.0.0.1 打开制作台时，自动换成局域网地址。"""
+    if _PUBLIC_BASE:
+        return _PUBLIC_BASE
+    host, _, port = request.host.partition(":")
+    host = host.lower()
+    scheme = request.environ.get("wsgi.url_scheme", "http")
+    if host in {"127.0.0.1", "localhost", "::1", "[::1]"}:
+        suffix = f":{port}" if port and port.isdigit() else ""
+        return f"{scheme}://{lan_ip()}{suffix}"
+    return request.host_url.rstrip("/")
 
 
 def error(code: str, message: str, status: int = 400):
@@ -86,6 +142,43 @@ class _GestureSlot:
     def state(self) -> dict:
         return self._tracker.state if self._tracker else {"hand": False}
 
+    def diagnostics(self) -> dict:
+        if self._tracker is None:
+            ok, why = gesture.availability()
+            return {
+                "available": ok,
+                "running": False,
+                "backend": "",
+                "camera_index": 0,
+                "fps_measured": 0.0,
+                "frames": 0,
+                "last_frame_ts": 0.0,
+                "model_present": gesture.MODEL_PATH.exists(),
+                "read_ms": 0.0,
+                "infer_ms": 0.0,
+                "jpeg_ms": 0.0,
+                "error": "" if ok else why,
+            }
+        return self._tracker.diagnostics()
+
+
+_ASSET_V = {"stamp": "", "at": 0.0}
+
+
+def asset_version() -> str:
+    """静态资源版本号：内容一改就变，用来给 JS/CSS 打 ?v= 破缓存。"""
+    now = time.time()
+    if _ASSET_V["stamp"] and now - _ASSET_V["at"] < 3:
+        return _ASSET_V["stamp"]
+    h = hashlib.sha1()
+    for path in sorted((ROOT / "static").rglob("*")):
+        if path.suffix in {".js", ".css"} and path.is_file():
+            st = path.stat()
+            h.update(f"{path.name}:{int(st.st_mtime)}:{st.st_size}".encode())
+    _ASSET_V["stamp"] = h.hexdigest()[:8]
+    _ASSET_V["at"] = now
+    return _ASSET_V["stamp"]
+
 
 def create_app(store_dir: Path | None = None) -> Flask:
     app = Flask(__name__)
@@ -118,7 +211,7 @@ def create_app(store_dir: Path | None = None) -> Flask:
             "view.html",
             themes=palette.all_themes(),
             gift_id=record["id"],
-            share_url=request.url,
+            share_url=f"{public_base()}/g/{gid}",
         )
 
     @app.get("/g/<gid>/offline")
@@ -167,6 +260,15 @@ def create_app(store_dir: Path | None = None) -> Flask:
         except ValueError as exc:
             return error("bad-theme", str(exc)), 400
 
+    @app.get("/audio/<path:filename>")
+    def audio_file(filename: str):
+        """音频走 Flask：PythonAnywhere 的静态服务不发 Accept-Ranges，
+        浏览器就没法流式播放 / 循环，会卡顿甚至停住。conditional=True 让 Range 生效。"""
+        folder = DEFAULT_TRACKS
+        if not (folder / filename).is_file():
+            abort(404)
+        return send_from_directory(folder, filename, conditional=True, max_age=86400 * 7)
+
     @app.get("/api/tracks")
     def api_tracks():
         return jsonify(load_tracks())
@@ -207,7 +309,7 @@ def create_app(store_dir: Path | None = None) -> Flask:
             jsonify(
                 {
                     "id": record["id"],
-                    "url": f"/g/{record['id']}",
+                    "url": f"{public_base()}/g/{record['id']}",
                     "expires_at": record["expires_at"],
                 }
             ),
@@ -288,18 +390,36 @@ def create_app(store_dir: Path | None = None) -> Flask:
 
     @app.get("/api/gesture/stream")
     def gesture_stream():
-        """MJPEG 小窗：摄像头画面，浏览器用 <img> 直接显示。"""
+        """MJPEG 小窗：后台线程只保留最新一帧 JPEG，这里按约 30fps 吐当前帧。
+
+        客户端断开（生成器被 close）就立即结束，不长期占线程；
+        连续取不到帧或吐满 N 帧也会自己收尾，支持任意次重连。
+        """
+        boundary = b"--frame\r\n"
+        max_idle = 3.0       # 连续 3 秒没有新帧就结束
+        max_frames = 12000   # 最多约 6~7 分钟，之后由前端重连
+
         def gen():
-            boundary = b"--frame\r\n"
-            while True:
-                inst = tracker.instance
-                frame = inst.jpeg if inst else b""
-                if not frame:
-                    time.sleep(0.2)
-                    continue
-                yield (boundary + b"Content-Type: image/jpeg\r\nContent-Length: "
-                       + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
-                time.sleep(0.035)
+            count = 0
+            idle = 0.0
+            try:
+                while count < max_frames:
+                    inst = tracker.instance
+                    frame = inst.jpeg if inst else b""
+                    if not frame:
+                        idle += 0.04
+                        if idle >= max_idle:
+                            break
+                        time.sleep(0.04)
+                        continue
+                    idle = 0.0
+                    count += 1
+                    yield (boundary + b"Content-Type: image/jpeg\r\nContent-Length: "
+                           + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
+                    time.sleep(0.033)
+            finally:
+                # 客户端刷新/隐藏/关闭时，Werkzeug 会 close 生成器，走到这里结束
+                pass
 
         return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
@@ -307,9 +427,17 @@ def create_app(store_dir: Path | None = None) -> Flask:
     def gesture_state():
         return jsonify(tracker.state())
 
+    @app.get("/api/gesture/diagnostics")
+    def gesture_diagnostics():
+        return jsonify(tracker.diagnostics())
+
     @app.errorhandler(413)
     def too_large(_exc):
         return error("too-large", "上传内容太大了", 413)
+
+    @app.context_processor
+    def inject_asset_v():
+        return {"asset_v": asset_version()}
 
     return app
 
@@ -332,16 +460,41 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="圣诞树礼物")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 5000)))
     parser.add_argument("--tunnel", action="store_true", help="开一条 cloudflared 隧道")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="0.0.0.0", help="0.0.0.0 = 局域网可见，手机才能打开")
     parser.add_argument("--gesture", action="store_true", help="启动摄像头手势识别（本机处理）")
+    parser.add_argument("--https", action="store_true", help="用自签证书开 https（手机端手势必须）")
     args = parser.parse_args()
 
     if args.tunnel:
-        from tree import tunnel
+        # 首选 serveo（系统自带 ssh，不用下载任何东西）；cloudflared 装了也能用
+        url = ""
+        try:
+            from tree import tunnel_ssh
 
-        proc = tunnel.start(args.port)
-        print(f"[tunnel] {proc.url}  ->  http://127.0.0.1:{args.port}")
-        print(f"[tunnel] 用手机扫码或直接打开这个 https 地址即可（关闭窗口后失效）")
+            def _changed(new_url: str) -> None:
+                set_public_base(new_url)
+                print(f"[tunnel] 断开后已重连：{new_url}（分享链接跟着自动更新）")
+
+            served = tunnel_ssh.start(args.port, on_change=_changed)
+            url = served.url
+            print(f"[tunnel] serveo: {url}")
+        except Exception as exc:
+            print(f"[tunnel] serveo 不可用：{exc}")
+        if not url:
+            try:
+                from tree import tunnel
+
+                proc = tunnel.start(args.port)
+                url = proc.url
+                print(f"[tunnel] cloudflared: {url}")
+            except Exception as exc:
+                print(f"[tunnel] cloudflared 也不可用：{exc}")
+        if url:
+            set_public_base(url)
+            print(f"[tunnel] 分享链接会直接用它（真实 https 证书，手机不会弹安全警告）")
+            print(f"[tunnel] 关掉这个窗口链接就失效")
+        else:
+            print("[tunnel] 没拿到公网地址，退回局域网：手机要连同一个 Wi-Fi")
     if args.gesture:
         ok, why = gesture.availability()
         if not ok:
@@ -353,13 +506,24 @@ def main() -> None:
             except gesture.GestureError as exc:
                 print(f"[gesture] 启动失败：{exc}")
 
-    app.run(host=args.host, port=args.port, debug=True, use_reloader=not args.tunnel)
+    ssl_ctx = None
+    if args.https:
+        from tree import tls
+
+        ssl_ctx = tls.context()
+        print(f"[https] 自签证书已就绪（手机首次打开会提示不安全，点「继续访问」即可）")
+
+    scheme = "https" if args.https else "http"
+    if args.host == "0.0.0.0":
+        print(f"[local] {scheme}://{lan_ip()}:{args.port}  ← 手机用这个（同一个 Wi-Fi）")
+    app.run(
+        host=args.host,
+        port=args.port,
+        debug=True,
+        use_reloader=not args.tunnel,
+        ssl_context=ssl_ctx,
+    )
 
 
 if __name__ == "__main__":
     main()
-
-
-
-
-

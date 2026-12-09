@@ -1,7 +1,7 @@
 """摄像头手势识别（Python 侧）。
 
 画面只在本机处理，不上传任何图像。识别结果放进一个线程安全的状态字典，
-前端每 80ms 取一次 /api/gesture/state，翻译成「转树 / 拆礼物 / 切歌 / 缩放」。
+前端每 40ms 取一次 /api/gesture/state，翻译成「转树 / 拆礼物 / 切歌 / 缩放」。
 
 为什么放在 Python：作业要求 Python 是主要实现语言，手势这条链路
 （摄像头采集 → MediaPipe 关键点 → 手势判定）就由 Python 承担，
@@ -10,8 +10,8 @@
 
 from __future__ import annotations
 
-import threading
 import math
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ INDEX_MCP, PINKY_MCP = 5, 17
 SWIPE_DISTANCE = 0.16
 SWIPE_COOLDOWN = 1.0
 LOST_AFTER = 0.5
+FINGER_STABLE_FRAMES = 3  # 伸指数要连续 N 帧一致才更新，避免在临界点来回抖
 
 # 21 个关键点的骨架连线（含指尖）
 HAND_BONES = (
@@ -93,7 +94,15 @@ class GestureTracker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._error: str = ""
-        self._jpeg = b""          # 小窗预览用的 JPEG（约 12fps 更新）
+        self._jpeg = b""          # 小窗预览用的 JPEG（后台线程只保留最新一帧）
+        # 诊断信息（诊断接口一眼可查）
+        self._backend = ""
+        self._fps_measured = 0.0
+        self._frames = 0
+        self._last_frame_ts = 0.0
+        self._read_ms = 0.0
+        self._infer_ms = 0.0
+        self._jpeg_ms = 0.0
 
     # ------------------------------------------------------------------ 生命周期
     def start(self) -> None:
@@ -104,14 +113,38 @@ class GestureTracker:
             return
         self._stop.clear()
         self._error = ""
+        self._frames = 0
+        self._last_frame_ts = 0.0
+        self._fps_measured = 0.0
+        self._backend = ""
+        self._read_ms = self._infer_ms = self._jpeg_ms = 0.0
+        with self._lock:
+            self._state = {"hand": False, "ts": time.time()}
         self._thread = threading.Thread(target=self._run, name="gesture", daemon=True)
         self._thread.start()
+
+        # 等它真的拿到第一帧或报错，避免「看着已开启、其实黑屏」。
+        # MediaPipe 加载模型 + 打开摄像头一般 1~3 秒，留 6 秒余量。
+        deadline = time.time() + 6.0
+        while time.time() < deadline and not self._stop.is_set():
+            # 拿到第一帧还不行，要等第一张预览 JPEG 也生成，小窗才不会先黑一下
+            if self._error or (self._frames > 0 and self.jpeg):
+                break
+            time.sleep(0.05)
+        if self._error:
+            err = self._error
+            self.stop()
+            raise GestureError(err)
+        if self._frames == 0 or not self.jpeg:
+            self.stop()
+            raise GestureError("摄像头启动超时：6 秒内没读到画面（驱动被占用或相机被别的程序占用）")
 
     def stop(self) -> None:
         self._stop.set()
         thread = self._thread
         if thread and thread.is_alive():
-            thread.join(timeout=2.0)
+            # 循环每一轮都会检查 _stop，推理约 60ms 一轮，join 3 秒足够它自己退出并释放设备
+            thread.join(timeout=3.0)
         self._thread = None
         with self._lock:
             self._state = {"hand": False, "ts": time.time()}
@@ -134,11 +167,29 @@ class GestureTracker:
         with self._lock:
             return dict(self._state)
 
+    def diagnostics(self) -> dict[str, Any]:
+        """一次性看清摄像头可用性 / 后端 / 帧率 / 耗时 / 错误原因。"""
+        ok, why = availability()
+        return {
+            "available": ok,
+            "running": self.running,
+            "backend": self._backend,
+            "camera_index": self.camera,
+            "fps_measured": self._fps_measured,
+            "frames": self._frames,
+            "last_frame_ts": self._last_frame_ts,
+            "model_present": MODEL_PATH.exists(),
+            "read_ms": round(self._read_ms, 2),
+            "infer_ms": round(self._infer_ms, 2),
+            "jpeg_ms": round(self._jpeg_ms, 2),
+            "error": why if not ok else self._error,
+        }
+
     # ------------------------------------------------------------------ 主循环
     def _run(self) -> None:
         try:
             import cv2
-            import mediapipe as mp
+            import mediapipe as mp  # noqa: F401
             from mediapipe.tasks import python as mp_python
             from mediapipe.tasks.python import vision
         except Exception as exc:  # pragma: no cover - 环境问题
@@ -148,36 +199,56 @@ class GestureTracker:
         capture = None
         landmarker = None
         try:
+            opened_any = False
             # 后端要挑：这台机器上 MSMF 能跑 30fps，DSHOW 只有 9fps（同样 640x480）
             for backend, label in (
                 (getattr(cv2, "CAP_MSMF", None), "MSMF"),
-                (cv2.CAP_DSHOW, "DSHOW"),
+                (getattr(cv2, "CAP_DSHOW", None), "DSHOW"),
                 (0, "默认"),
             ):
                 if backend is None:
                     continue
-                capture = cv2.VideoCapture(self.camera, backend) if backend else cv2.VideoCapture(self.camera)
-                if not capture.isOpened():
-                    capture.release()
-                    capture = None
+                try:
+                    cap = cv2.VideoCapture(self.camera, backend) if backend else cv2.VideoCapture(self.camera)
+                except Exception:
+                    cap = None
+                if cap is None or not cap.isOpened():
+                    if cap is not None:
+                        cap.release()
                     continue
-                capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                capture.set(cv2.CAP_PROP_FPS, 30)
+                opened_any = True
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                cap.set(cv2.CAP_PROP_FPS, 30)
+                # 读几帧确认真的能出画面，同时量一下实际帧率（避免「打开了但其实是黑帧」的误判）
                 ok = False
-                for _ in range(6):
-                    ok, _frame = capture.read()
-                    if ok:
+                reads = 0
+                t0 = time.time()
+                for _ in range(8):
+                    got, _frame = cap.read()
+                    if got:
+                        ok = True
+                        reads += 1
+                        if reads >= 4:
+                            break
+                    if time.time() - t0 > 1.0:
                         break
-                if ok:
-                    break
-                capture.release()
-                capture = None
-            if capture is None:
-                self._error = "打不开摄像头（被别的程序占用？）"
-                return
+                if not ok:
+                    cap.release()
+                    continue
+                elapsed = max(1e-3, time.time() - t0)
+                self._fps_measured = round(reads / elapsed, 1)
+                capture = cap
+                self._backend = label
+                break
 
+            if capture is None:
+                if opened_any:
+                    self._error = "摄像头能打开但读不到画面：驱动/后端异常（已依次尝试 MSMF/DSHOW/默认），换根线或重启后再试"
+                else:
+                    self._error = "打不开摄像头：可能被 Windows 相机 / 腾讯会议 / OBS 等程序占用，或系统隐私设置禁用了相机"
+                return
             # 用内存里的字节建模型：路径里有中文、或者文件被占用时 MediaPipe 的 C++ 侧会读不到
             model_bytes = MODEL_PATH.read_bytes()
             if len(model_bytes) < MIN_MODEL_BYTES:
@@ -200,17 +271,34 @@ class GestureTracker:
             swipe_at = 0.0
             history: list[tuple[float, float]] = []
             interval = 1.0 / max(1, self.fps)
+            read_failures = 0
+
+            # 伸指数滞回：连续 FINGER_STABLE_FRAMES 帧一致才更新 committed，避免抖一下就切形态
+            pending_fingers = 0
+            pending_count = 0
+            committed_fingers = 0
 
             while not self._stop.is_set():
+                t0 = time.time()
                 ok, frame = capture.read()
+                self._read_ms = (time.time() - t0) * 1000
                 if not ok:
+                    read_failures += 1
+                    if read_failures > 60:
+                        self._error = "摄像头连接中断：一直读不到帧"
+                        break
                     time.sleep(0.05)
                     continue
+                read_failures = 0
+                if self._stop.is_set():
+                    break
                 frames += 1
-                frame = cv2.flip(frame, 1)  # 镜像，抬手向右画面也向右
-                preview = None
+                self._frames = frames
+                self._last_frame_ts = time.time()
+
+                # 预览单独镜像一次：自拍视角看着自然；识别仍用未镜像的 det，方向不受影响
                 try:
-                    preview = cv2.resize(frame, (208, 156))
+                    preview = cv2.flip(cv2.resize(frame, (208, 156)), 1)
                 except Exception:
                     preview = None
                 # 识别用小图就够了：关键点是归一化坐标，降分辨率只省时间
@@ -218,11 +306,14 @@ class GestureTracker:
                 rgb = cv2.cvtColor(det, cv2.COLOR_BGR2RGB)
                 image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                 stamp = int((time.time() - started) * 1000)
+                t0 = time.time()
                 result = landmarker.detect_for_video(image, stamp)
+                self._infer_ms = (time.time() - t0) * 1000
 
                 now = time.time()
                 hands = result.hand_landmarks or []
                 if not hands:
+                    t0 = time.time()
                     if preview is not None:
                         try:
                             okj, buf = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 58])
@@ -231,6 +322,7 @@ class GestureTracker:
                                     self._jpeg = buf.tobytes()
                         except Exception:
                             pass
+                    self._jpeg_ms = (time.time() - t0) * 1000
                     if now - last_seen > LOST_AFTER:
                         with self._lock:
                             self._state = {"hand": False, "ts": now, "frames": frames}
@@ -243,15 +335,25 @@ class GestureTracker:
                 scale = max(0.04, _dist(primary[WRIST], primary[MIDDLE_PIP]))
                 pinch = 1.0 - min(1.0, _dist(primary[THUMB_TIP], primary[INDEX_TIP]) / (scale * 1.25))
 
-                extended = 0
+                raw_fingers = 0
                 spread = 0.0
                 for tip, pip in ((INDEX_TIP, INDEX_PIP), (MIDDLE_TIP, MIDDLE_PIP),
                                  (RING_TIP, RING_PIP), (PINKY_TIP, PINKY_PIP)):
-                    if primary[tip][1] < primary[pip][1] - 0.01:
-                        extended += 1
+                    dy = primary[pip][1] - primary[tip][1]
+                    if dy > 0.01:
+                        raw_fingers += 1
                     # 连续值：手指伸得越直越接近 1，用来驱动「散开」的力度
-                    spread += max(0.0, min(1.0, (primary[pip][1] - primary[tip][1] + 0.02) / 0.06))
+                    spread += max(0.0, min(1.0, (dy + 0.02) / 0.06))
                 spread /= 4.0
+
+                # 伸指数滞回：候选值要连续稳定几帧才生效
+                if raw_fingers != pending_fingers:
+                    pending_fingers = raw_fingers
+                    pending_count = 1
+                else:
+                    pending_count += 1
+                if pending_count >= FINGER_STABLE_FRAMES:
+                    committed_fingers = pending_fingers
 
                 # 手掌朝向：食指根 → 小指根 的方向角，手转树也转
                 roll = math.atan2(primary[PINKY_MCP][1] - primary[INDEX_MCP][1],
@@ -274,6 +376,7 @@ class GestureTracker:
                         history.clear()
 
                 last_seen = now
+                t0 = time.time()
                 if preview is not None:
                     try:
                         draw_hand(preview, primary, pinch > 0.6)
@@ -285,6 +388,8 @@ class GestureTracker:
                                 self._jpeg = buf.tobytes()
                     except Exception:
                         pass
+                self._jpeg_ms = (time.time() - t0) * 1000
+
                 with self._lock:
                     self._state = {
                         "hand": True,
@@ -292,9 +397,9 @@ class GestureTracker:
                         "y": round(palm[1], 4),
                         "pinch": round(max(0.0, pinch), 3),
                         "pinchDist": round(min(3.0, _dist(primary[THUMB_TIP], primary[INDEX_TIP]) / scale), 3),
-                        "fingers": extended,
-                        "fist": extended <= 1,
-                        "open": extended >= 4,
+                        "fingers": committed_fingers,
+                        "fist": committed_fingers <= 1,
+                        "open": committed_fingers >= 4,
                         "spread": round(spread, 3),
                         "roll": round(roll, 4),
                         "hands": len(hands),
@@ -307,11 +412,19 @@ class GestureTracker:
                 if spent < interval:
                     time.sleep(interval - spent)
         except Exception as exc:  # pragma: no cover - 运行时异常
-            self._error = f"手势识别出错：{exc}"
+            if not self._stop.is_set():
+                self._error = f"手势识别出错：{exc}"
         finally:
-            if landmarker is not None:
-                landmarker.close()
-            if capture is not None:
-                capture.release()
+            # 先把「手已离开」写进状态（快），再释放设备；模型 close 慢也不会拖累 stop
             with self._lock:
                 self._state = {"hand": False, "ts": time.time()}
+            if capture is not None:
+                try:
+                    capture.release()
+                except Exception:
+                    pass
+            if landmarker is not None:
+                try:
+                    landmarker.close()
+                except Exception:
+                    pass

@@ -1,12 +1,12 @@
 @echo off
-chcp 65001 >nul
+set PYTHONIOENCODING=utf-8
 cd /d "%~dp0"
 if not exist .venv (
   py -3 -m venv .venv || python -m venv .venv
 )
 .venv\Scripts\python.exe -m pip install -q -r requirements.txt
-echo æ­£åœ¨å¼€ä¸€æ¡ä¸´æ—¶éš§é“ï¼ˆç¬¬ä¸€æ¬¡ä¼šè‡ªåŠ¨ä¸‹è½½ cloudflaredï¼‰...
-echo çœ‹åˆ° https://xxxx.trycloudflare.com åï¼ŒæŠŠå®ƒå¡«è¿›åˆ¶ä½œå°çš„ã€Œç”Ÿæˆé“¾æ¥ã€ç»“æœé‡Œï¼Œ
-echo æ‰‹æœºå°±èƒ½æ‰«ç æ‰“å¼€ï¼›å…³æ‰è¿™ä¸ªçª—å£é“¾æ¥å°±å¤±æ•ˆã€‚
+echo ÕıÔÚ¿ªÒ»ÌõÁÙÊ±ËíµÀ£¨µÚÒ»´Î»á×Ô¶¯ÏÂÔØ cloudflared£©...
+echo ¿´µ½ https://xxxx.trycloudflare.com ºó£¬°ÑËüÌî½øÖÆ×÷Ì¨µÄ¡¸Éú³ÉÁ´½Ó¡¹½á¹ûÀï£¬
+echo ÊÖ»ú¾ÍÄÜÉ¨Âë´ò¿ª£»¹ØµôÕâ¸ö´°¿ÚÁ´½Ó¾ÍÊ§Ğ§¡£
 .venv\Scripts\python.exe app.py --tunnel
 pause
